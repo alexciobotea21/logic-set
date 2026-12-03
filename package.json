@@ -1,0 +1,44 @@
+{
+  "name": "logic-set",
+  "version": "0.1.0",
+  "description": "AbleSet-style marker navigator for Logic Pro (local use)",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "build:bridge": "swiftc -O -o bridge/logicbridge bridge/main.swift -framework Cocoa -framework ApplicationServices -framework CoreMIDI",
+    "start": "npm run build:bridge && electron .",
+    "server": "node src/standalone.js",
+    "dist": "npm run build:bridge && electron-builder --mac dir"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "local.logicset",
+    "productName": "LogicSet",
+    "files": [
+      "src/**",
+      "ui/**"
+    ],
+    "extraResources": [
+      {
+        "from": "bridge/logicbridge",
+        "to": "logicbridge"
+      }
+    ],
+    "mac": {
+      "identity": "-",
+      "target": "dir",
+      "extendInfo": {
+        "NSAppleEventsUsageDescription": "LogicSet controls Logic Pro to navigate markers."
+      }
+    }
+  },
+  "allowScripts": {
+    "electron@39.8.10": true
+  }
+}

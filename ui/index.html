@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>LogicSet</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">LogicSet</div>
+    <div id="status" class="status"></div>
+    <div class="spacer"></div>
+    <div id="clock" class="clock">--</div>
+    <button id="settingsBtn" class="icon" title="Settings">&#9881;</button>
+  </header>
+
+  <section class="now">
+    <div class="now-label">NOW</div>
+    <div id="nowName" class="now-name">—</div>
+    <div class="progress"><div id="progressBar"></div></div>
+    <div id="nextInfo" class="next-info"></div>
+  </section>
+
+  <main id="sections" class="sections"></main>
+  <div id="empty" class="empty hidden"></div>
+
+  <footer>
+    <button data-cmd="prev">&#9664;&#9664; Prev</button>
+    <button data-cmd="toggle" id="playBtn" class="primary">&#9654; / &#9632;</button>
+    <button data-cmd="next">Next &#9654;&#9654;</button>
+    <button data-cmd="cancel">Cancel queue</button>
+    <div class="spacer"></div>
+    <label class="quant">Jump
+      <select id="quantize">
+        <option value="section">at section end</option>
+        <option value="bar">at next bar</option>
+        <option value="now">immediately</option>
+      </select>
+    </label>
+    <button data-cmd="refresh" title="Re-read markers">&#8635;</button>
+  </footer>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h3>Settings</h3>
+      <label>Beats per bar <input type="number" name="beatsPerBar" min="1" max="32" /></label>
+      <label>Divisions per beat (Logic "Division") <input type="number" name="divisionsPerBeat" min="1" max="64" /></label>
+      <label>Navigation method
+        <select name="navStrategy">
+          <option value="mmc">MMC Locate (fast, ~50 ms)</option>
+          <option value="gotoPosition">Go to Position dialog (slow, 0.3–2 s)</option>
+          <option value="select">Go to Position + highlight in Marker List</option>
+        </select>
+      </label>
+      <label class="row"><input type="checkbox" name="adaptiveLead" /> Learn jump lead time from measured jumps</label>
+      <label>Jump lead time (ms, until learned) <input type="number" name="leadMs" min="0" max="3000" /></label>
+      <label>Tempo for MMC (bpm, blank = learn from MIDI clock) <input type="number" name="tempo" min="20" max="400" step="0.01" /></label>
+      <label>SMPTE frame rate
+        <select name="fps"><option value="24">24</option><option value="25">25</option><option value="29">29.97 drop</option><option value="30">30</option></select>
+      </label>
+      <label class="row"><input type="checkbox" name="activate" /> Bring Logic to front when using the dialog</label>
+      <p class="hint" id="jumpInfo"></p>
+      <p class="hint">Setup in Logic: <b>File › Project Settings › Synchronization › MIDI</b> — set a
+        destination to <b>LogicSet</b> with <b>Clock</b> ticked, and tick
+        <b>Listen to MIDI Machine Control (MMC) input</b>. MMC jumps assume a constant tempo; if one
+        doesn't land, LogicSet falls back to the Go to Position dialog.</p>
+      <div id="lanUrls" class="hint"></div>
+      <menu><button value="cancel">Close</button><button id="saveSettings" value="save" class="primary">Save</button></menu>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

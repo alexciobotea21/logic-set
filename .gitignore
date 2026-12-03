@@ -1,0 +1,4 @@
+node_modules/
+dist/
+bridge/logicbridge
+.DS_Store
