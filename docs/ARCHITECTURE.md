@@ -52,9 +52,81 @@ Two sources, MIDI clock preferred:
 2. **LCD polling** (4×/s): the control bar's `AXSlider`s titled *bar*, *beat*, *division*, *tick*.
    *Playing* is the value of the *Play* `AXCheckBox`.
 
-Core keeps the median of up to 40 tempo samples as the learned tempo (rounded to 0.1 bpm).
+### Tempo and meter
 
-## Moving Logic's playhead
+Every 0.5 s the bridge reads the LCD's `Tempo` `AXSlider` (`AXValueDescription` has the decimals, e.g.
+`100,0000`), the `Time Signature` pop-up (`4/4`) and the division pop-up (`/16`) and emits
+`{type:"project", tempo, signature, division}` when they change. Core's internal unit is the quarter
+note (as MIDI clock/SPP); positions convert with
+
+- quarters per bar = `num × 4 / den`, per beat = `4 / den`, per division = `4 / division`
+- 960 ticks per quarter note.
+
+Tempo priority: manual override › Logic's project tempo › median of MIDI-clock estimates.
+
+## Seamless queued jumps (Logic's cycle)
+
+Timed jumps — sending a locate a little before the boundary — always leave a small gap or a
+slightly early/late landing, because Logic has to stop and restart playback at the new place. Logic's
+own **cycle** jump has none of that: it is pre-scheduled by the audio engine and sample-accurate.
+
+So when a jump is queued while playing and the boundary is more than `minArmMs` (default 1 s) away,
+core sends
+`arm_cycle {left: target, right: jumpPoint}`:
+
+| Case | Locators | Logic does |
+| --- | --- | --- |
+| Target before jump point (repeat, go back) | left < right | normal cycle: at *right* it jumps to *left* |
+| Target after jump point (skip ahead) | left > right | *skip cycle*: the range between is skipped |
+| Target == jump point (plain "next") | — | nothing to arm; playback just continues |
+
+The bridge:
+
+1. finds the locator fields — in the control-bar LCD's **Custom** display mode they are two `AXGroup`s
+   of `bar/beat/division/tick` `AXSlider`s after the playhead groups (it switches the LCD to Custom if
+   they're missing);
+2. saves the user's locators and cycle state (once per armed sequence);
+3. turns Cycle off, steps each slider to its value (a write moves a slider at most to its
+   `AXMinValue/AXMaxValue`, i.e. ±1 bar, so it repeats until the value matches — ~0.2 ms per step,
+   60–80 ms per arm), turns Cycle on, reads everything back and reports `{type:"cycle", armed}`.
+
+**Why the deadline (measured):** Logic's audio output was recorded with a Core Audio process tap and
+compared, in 40-band spectrograms, against a take that played into the target section normally:
+
+| Cycle armed before the jump point | Result (extra difference in the 1.5 s after the jump) |
+| --- | --- |
+| 2 s or more | clean (+0.3 to +0.6 dB, the take-to-take baseline) |
+| 0.45 – 1.6 s | jumps on time, but the skipped section bleeds through (+1.2 to +1.6 dB for ~1.5 s) |
+| under ~0.4 s | Logic ignores the new cycle and plays on |
+| timed MMC locate instead | ~0.3 s of silence, then 4–5 dB off for seconds |
+
+So clicks later than `minArmMs` (2100 ms) move the jump point to the next bar line at least that far
+ahead (`lateClicks: 'defer'`, the default; `'onTime'` arms anyway if > 0.45 s). If Logic still misses
+an armed jump, core re-arms for the next clean bar line instead of locating.
+
+## Display timing
+
+Measured with Logic's metronome (take with click − take without, aligned): the audio leaves Logic
+~51 ms after the MIDI clock packet for the same beat (PDC on), and the speakers add the output
+device's latency (buffer + device + stream latency + safety offset, read by the bridge via Core Audio
+and sent as `{type:"audio", outputLatencyMs}`). The bridge also sends each MIDI position's age, core
+advances it to "now", and the UI shows the playhead `visualDelayMs (50) + outputLatencyMs` behind the
+clock. Measured result: beat dots change within ~5 ms of the audible click.
+
+The **Cycle** `AXCheckBox` value is a bit set: `1` = on, `4` = skip cycle (2 off, 3 on, 6/7 skip off/on).
+Its value updates a moment after a press, so the bridge polls it after pressing.
+
+Core detects the landing as a discontinuity in the playhead that ends within ¾ beat of the target —
+this is checked even while "stopped", because Logic sends a brief MIDI Stop/Continue around a cycle
+jump (for the same reason a stop shorter than 0.7 s doesn't cancel the queue). It then sends
+`disarm_cycle`, which restores the saved locators and cycle state. If the playhead passes the jump
+point by ½ beat without jumping, core falls back to an immediate jump. The bridge also disarms when
+its stdin closes, so quitting LogicSet restores Logic's settings.
+
+Marker reads are debounced (a changed list must be read twice in a row) because the Marker List
+redraws during playback and a read can catch only some rows.
+
+## Moving Logic's playhead immediately
 
 | Method | How | Measured landing time |
 | --- | --- | --- |
@@ -105,6 +177,8 @@ Newline-delimited JSON. Commands (core → bridge, stdin):
 | `goto` | `position: [bar,beat,div,tick]`, `index?` | Go To Position dialog (and highlight row for `select`) |
 | `mmc_locate` | `smpte: [h,m,s,f]`, `fps` | Send MMC Locate (handled off the main thread) |
 | `play` / `stop` / `toggle` | | Transport |
+| `arm_cycle` | `left`, `right`: `[bar,beat,div,tick]` | Save locators/cycle, set locators, Cycle on |
+| `disarm_cycle` | | Restore saved locators and cycle state |
 | `config` | `navStrategy?`, `activate?` | Update bridge options |
 | `status` | | Emit a status message |
 
@@ -114,7 +188,10 @@ Messages (bridge → core, stdout):
 | --- | --- |
 | `status` | `trusted`, `logicRunning`, `midi` |
 | `markers` | `markers: [{name, position, length?}]`, `source`, `reason?` (`logic_not_running`, `marker_list_not_found`) |
-| `position` | `source: "midi"` with `beats`, `playing`, `bpm?` — or `source: "ax"` with `barPosition`, `playing` |
+| `position` | `source: "midi"` with `beats`, `playing`, `bpm?`, `t` (packet host time), `age` (s) — or `source: "ax"` with `barPosition`, `playing` |
+| `cycle` | `armed`, `left?`, `right?`, `ms?`, `error?` |
+| `project` | `tempo`, `signature: [num, den]`, `division` |
+| `audio` | `outputLatencyMs` |
 | `error` / `log` | `message` |
 
 CLI for debugging: `bridge/logicbridge check` (Accessibility + Logic status), `markers` (print
@@ -123,8 +200,14 @@ markers once), `dump` (print Logic's AX tree).
 ## UI protocol
 
 WebSocket at `/ws`. Server → client: `{type:"state", ...}` (full state: `bridge`, `markers`,
-`sections`, `position`, `currentIndex`, `queued`, `settings`, `lastError`, `lastJump`, `lanUrls`)
-and `{type:"position", position, currentIndex, queued}`.
+`sections`, `position`, `currentIndex`, `queued`, `settings`, `lastError`, `lastJump`, `lanUrls`, `tempo`, `meter`, `project`)
+and `{type:"position", position, currentIndex, queued, tempo, meter}`. `queued` is
+`{index, atBeats, target, mode, cycle}` with `cycle` = `arming` / `armed` / `natural` / `none`.
+
+The UI re-renders discrete state (names, tile classes) on messages and continuous state (progress,
+clock, countdowns) every animation frame, extrapolating the playhead from the last update with the
+tempo (from MIDI clock, the settings/learned tempo, or estimated from LCD updates). Small backwards
+corrections are hidden; jumps show immediately. Tiles are only rebuilt when the markers change.
 
 Client → server commands:
 
@@ -133,6 +216,6 @@ Client → server commands:
 | `jump` | `index`, `now?`, `mode?` (`section` / `bar` / `now`) |
 | `next` (queued), `prev` / `restart` (immediate), `cancel` | |
 | `play`, `stop`, `toggle`, `refresh` | |
-| `settings` | `settings: {beatsPerBar, divisionsPerBeat, quantize, navStrategy, activate, leadMs, adaptiveLead, tempo, fps, smpteStart}` (any subset) |
+| `settings` | `settings: {beatsPerBar, divisionsPerBeat, quantize, seamless, minArmMs, lateClicks, visualDelayMs, navStrategy, activate, leadMs, adaptiveLead, tempo, fps, smpteStart}` (any subset) |
 
 When Logic is stopped (or no position source exists yet), `jump` and `next` act immediately.

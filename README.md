@@ -16,11 +16,22 @@ same Wi‑Fi.
 
 - **Marker tiles** read live from Logic's Marker List (names, positions, lengths).
 - **Quantized jumps** — at section end, at the next bar, or immediately. Tap the queued tile again to cancel.
-- **Fast, accurate jumps** via MIDI Machine Control (MMC) Locate (~50 ms), with automatic fallback to
+- **Seamless, gapless jumps** — a queued jump is handed to Logic itself: LogicSet arms Logic's cycle
+  locators ahead of time (left = target, right = jump point; swapped for forward jumps, which Logic
+  plays as a *skip cycle*), so Logic jumps sample‑accurately on the beat with no audio gap. Your
+  locators and cycle setting are restored right after.
+- **Fast immediate jumps** via MIDI Machine Control (MMC) Locate (~50 ms), with automatic fallback to
   Logic's *Go To › Position…* dialog (~0.35 s).
-- **Self‑calibrating timing** — learns the project tempo from Logic's MIDI clock and learns how long
-  each jump method takes to land, then fires the jump that much early.
-- **Now playing** view with the current section, progress bar, bar.beat clock, tempo and the queued jump.
+- **Reads the project's tempo and time signature** from Logic's control bar (exact, e.g. `100.0000`,
+  `6/8`, division `/16`), so bars, beats, countdowns and jump points always match Logic.
+- **Late clicks stay clean** — Logic commits its audio about 2 s ahead, so a click later than that
+  moves the jump to the next bar line that can still be jumped cleanly (the tile shows *NEXT BAR*).
+  Optionally jump on time and accept a short bleed instead.
+- **Self‑calibrating timing** — learns how long immediate jumps take to land.
+- **Live stage view** — now playing / next (or jumping to), a smooth progress bar, a bars → beats
+  countdown, beat dots and a draining countdown on the queued tile, animated at the display's frame
+  rate. The display is delayed to match what you **hear** (Logic's ~50 ms render-ahead + your output
+  device's latency, read automatically), so the beat dots land on the beat.
 - **Transport** — play / stop / toggle from the app.
 - **Global shortcuts** that work while Logic is in front.
 - **LAN remote** — open the printed URL on any device on your network.
@@ -69,8 +80,8 @@ LogicSet.
 
 In **File › Project Settings › Synchronization**:
 
-- **MIDI tab** — add a destination **LogicSet** and tick **Clock** (lets LogicSet follow the playhead
-  and learn the tempo).
+- **MIDI tab** — add a destination **LogicSet** and tick **Clock** and **PDC** (lets LogicSet follow
+  the playhead; PDC delays the clock by your plugins' latency so the display matches the audio).
 - **MIDI tab** — tick **Listen to MIDI Machine Control (MMC) input** (lets LogicSet move the playhead
   in ~50 ms).
 - **General tab** — note the **Frame Rate** and **Bar position 1 1 1 1 plays at** SMPTE time; these
@@ -88,7 +99,8 @@ automatically if it cannot find the list; leave that window open (it can be behi
 
 | Action | How |
 | --- | --- |
-| Jump to a section | Click/tap its tile. While stopped it jumps now; while playing it is queued. |
+| Jump to a section | Click/tap its tile. While stopped it jumps now; while playing it is queued (tile turns yellow, *ARMED* once Logic's cycle is set). |
+| Repeat the current section | Tap the current tile: playback loops back to its start when it ends. |
 | Jump immediately | Shift‑click or long‑press a tile, or set *Jump* to **immediately**. |
 | Cancel a queued jump | Click the queued (yellow) tile again, **Cancel queue**, `Esc`, or `Ctrl+Option+↓` |
 | Next section (queued) | **Next ▶▶**, `→`, or `Ctrl+Option+→` (global) |
@@ -98,22 +110,26 @@ automatically if it cannot find the list; leave that window open (it can be behi
 | Re-read markers | **↻** |
 
 The status pills in the header show whether the bridge is running, Accessibility is granted, Logic
-is running, and whether position comes from **MIDI clock** (precise) or **LCD sync** (polled 4×/s).
+is running, whether position comes from **MIDI clock** (precise) or **LCD sync** (polled 4×/s), and
+**seamless** when cycle-based jumps are on.
 A red **error** pill has a tooltip with details.
 
-Tip: press play once at the start of a session. Logic only sends MIDI clock while playing; after a
-few seconds LogicSet knows the tempo and switches from the dialog to MMC jumps.
+LogicSet reads tempo and time signature from the control-bar LCD (and switches it to the *Custom*
+display mode if those fields aren't visible), so immediate jumps can use MMC right away.
 
 ## Settings (⚙)
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Beats per bar | 4 | Time signature numerator, for bar math. |
-| Divisions per beat | 4 | Logic's "Division" (the 3rd number in positions). |
-| Navigation method | MMC Locate | `MMC Locate`, `Go to Position dialog`, or `Go to Position + highlight in Marker List`. MMC falls back to the dialog until the tempo is known, or after 2 jumps that don't land. |
+| Beats per bar / Divisions per beat | 4 / 4 | Fallback only — normally the time signature and division are read from Logic. |
+| Seamless jumps | on | Queued jumps use Logic's cycle (gapless, on the beat). Off = timed jumps with the method below. |
+| Clicks too late for a clean jump | wait for the next bar | Or *jump on time*: the old section may bleed for ~1.5 s. |
+| Logic needs the jump this early (ms) | 2100 | Measured: armed ≥ 2 s ahead is clean, ≤ 1.6 s bleeds, < ~0.4 s Logic doesn't jump. |
+| Display delay (ms) | 50 | Added to the output device latency so the display matches the audio. |
+| Immediate jumps | MMC Locate | `MMC Locate`, `Go to Position dialog`, or `Go to Position + highlight in Marker List`. MMC falls back to the dialog until the tempo is known, or after 2 jumps that don't land. |
 | Learn jump lead time | on | Uses the median of the last 5 measured landing times per method. |
 | Jump lead time (ms) | 60 | How early to fire a queued jump, until timings are learned. |
-| Tempo for MMC | blank | Leave blank to learn from MIDI clock; set it if the project tempo is known. |
+| Tempo override | blank | Blank = read from Logic (then MIDI clock as a last resort). |
 | SMPTE frame rate | 25 | Must match the project's Synchronization frame rate. |
 | Bring Logic to front | on | Activate Logic before using the Go To dialog. |
 
@@ -123,6 +139,17 @@ and how long it took to land, plus the LAN URLs.
 
 ## Limitations
 
+- **Seamless jumps edit the control bar.** The cycle locators can only be set from the LCD's
+  *Custom* display mode, so LogicSet switches the LCD to *Custom* the first time it needs them. While
+  a jump is armed, Logic's cycle is on and the locators show the jump; both are restored afterwards
+  (also when LogicSet quits normally).
+- Logic commits its audio about 2 s ahead of the playhead. A cycle armed later than that still jumps
+  on time but lets ~1.5 s of the skipped section through; armed under ~0.4 s it doesn't jump at all.
+  That's why late clicks move to the next clean bar line by default. (A timed locate is worse: it
+  measured ~0.3 s of silence and a different-sounding first seconds.)
+- Tempo and time signature are read at the playhead. With **signature changes** inside a song, bar
+  math for other sections uses the current signature; seamless jumps are still exact (they use
+  Logic's own bar positions).
 - **MMC assumes a constant tempo.** Bars are converted to SMPTE time with one tempo. With tempo
   changes, set *Navigation method* to the Go To Position dialog.
 - The learned tempo is not saved; the first jump of a session (before playback) uses the dialog.

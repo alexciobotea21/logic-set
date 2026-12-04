@@ -12,15 +12,22 @@
     <div class="brand">LogicSet</div>
     <div id="status" class="status"></div>
     <div class="spacer"></div>
+    <div id="beatDots" class="beats"></div>
     <div id="clock" class="clock">--</div>
     <button id="settingsBtn" class="icon" title="Settings">&#9881;</button>
   </header>
 
-  <section class="now">
-    <div class="now-label">NOW</div>
-    <div id="nowName" class="now-name">—</div>
-    <div class="progress"><div id="progressBar"></div></div>
-    <div id="nextInfo" class="next-info"></div>
+  <section class="stage">
+    <div class="now">
+      <div class="label">NOW PLAYING</div>
+      <div id="nowName" class="now-name">—</div>
+      <div class="progress"><div id="progressBar"></div></div>
+    </div>
+    <div class="next">
+      <div class="label" id="nextLabel">NEXT</div>
+      <div id="nextName" class="next-name">—</div>
+      <div id="countdown" class="countdown-text"></div>
+    </div>
   </section>
 
   <main id="sections" class="sections"></main>
@@ -45,9 +52,19 @@
   <dialog id="settings">
     <form method="dialog">
       <h3>Settings</h3>
-      <label>Beats per bar <input type="number" name="beatsPerBar" min="1" max="32" /></label>
-      <label>Divisions per beat (Logic "Division") <input type="number" name="divisionsPerBeat" min="1" max="64" /></label>
-      <label>Navigation method
+      <label>Beats per bar (fallback — normally read from Logic) <input type="number" name="beatsPerBar" min="1" max="32" /></label>
+      <label>Divisions per beat (fallback) <input type="number" name="divisionsPerBeat" min="1" max="64" /></label>
+      <label class="row"><input type="checkbox" name="seamless" /> Seamless jumps (use Logic's cycle — gapless, exactly on the beat)</label>
+      <label>Display delay to match the audio (ms, + output device latency) <input type="number" name="visualDelayMs" min="-500" max="1000" step="5" /></label>
+      <label>Clicks too late for a clean jump
+        <select name="lateClicks">
+          <option value="defer">wait for the next bar (always clean)</option>
+          <option value="onTime">jump on time (old section may bleed ~1.5 s)</option>
+        </select>
+      </label>
+      <label>Logic needs the jump this early (ms) <input type="number" name="minArmMs" min="500" max="5000" step="50" /></label>
+      <label>Immediate jumps
+
         <select name="navStrategy">
           <option value="mmc">MMC Locate (fast, ~50 ms)</option>
           <option value="gotoPosition">Go to Position dialog (slow, 0.3–2 s)</option>
@@ -56,7 +73,7 @@
       </label>
       <label class="row"><input type="checkbox" name="adaptiveLead" /> Learn jump lead time from measured jumps</label>
       <label>Jump lead time (ms, until learned) <input type="number" name="leadMs" min="0" max="3000" /></label>
-      <label>Tempo for MMC (bpm, blank = learn from MIDI clock) <input type="number" name="tempo" min="20" max="400" step="0.01" /></label>
+      <label>Tempo override (bpm, blank = read from Logic) <input type="number" name="tempo" min="20" max="400" step="0.01" /></label>
       <label>SMPTE frame rate
         <select name="fps"><option value="24">24</option><option value="25">25</option><option value="29">29.97 drop</option><option value="30">30</option></select>
       </label>

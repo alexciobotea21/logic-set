@@ -45,3 +45,29 @@ buttons (Customize Control Bar). It falls back to sending Space otherwise.
 **Can't open the UI from an iPad/phone.**
 Both devices must be on the same network, and macOS may ask to allow incoming connections for
 Electron/node. The URLs are listed at the bottom of the Settings dialog.
+
+**Logic's control bar display changed to "Custom".**
+That's LogicSet: the cycle locators are only editable there. Switch back with the display-mode menu
+at the left of the LCD if you like; LogicSet switches it again when it next arms a jump. Turn off
+*Seamless jumps* in Settings to avoid it (jumps are then timed instead of gapless).
+
+**Cycle stayed on / locators moved after LogicSet crashed.**
+LogicSet restores them when it quits normally. After a crash or force-quit, turn Cycle off (`C`) and
+reset the locators by hand.
+
+**A queued jump said QUEUED but never ARMED.**
+LogicSet couldn't find or set the locators (see the error pill). It then falls back to a timed jump.
+Check that the control bar shows the LCD.
+
+**After a late click, a bit of the next section bleeds through.**
+Make sure *Clicks too late for a clean jump* is *wait for the next bar*. If it still happens (heavier
+projects may commit audio further ahead), raise *Logic needs the jump this early* to 2500–3000 ms.
+
+**Beat dots are ahead of / behind the music.**
+Tick **PDC** for the LogicSet destination (Project Settings › Synchronization › MIDI). Fine-tune
+*Display delay* in Settings (raise it if the dots are early). The output device's latency is added
+automatically, including Bluetooth headphones.
+
+**Tempo or time signature in LogicSet doesn't match the project.**
+LogicSet reads them from Logic's control-bar LCD; check that the control bar is visible and that the
+*Tempo override* setting is blank.

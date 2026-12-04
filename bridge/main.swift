@@ -15,6 +15,7 @@
 import Cocoa
 import ApplicationServices
 import CoreMIDI
+import CoreAudio
 
 let logicBundleIDs = ["com.apple.logic10", "com.apple.logic"]
 
@@ -75,6 +76,11 @@ func parsePosition(_ s: String) -> [Int]? {
 // MARK: - Logic access
 
 func logicApp() -> (AXUIElement, NSRunningApplication)? {
+    if let r = findLogicApp() { return r }
+    usleep(50_000) // the running-apps list can be briefly stale while another app launches
+    return findLogicApp()
+}
+func findLogicApp() -> (AXUIElement, NSRunningApplication)? {
     for id in logicBundleIDs {
         if let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first {
             let el = AXUIElementCreateApplication(app.processIdentifier)
@@ -214,6 +220,7 @@ func readMarkers(_ table: AXUIElement) -> [Marker] {
 }
 
 var lastMarkerSignature = ""
+var candidateMarkerSignature = ""
 
 func refreshMarkers(openIfMissing: Bool, force: Bool = false) {
     guard AXIsProcessTrusted() else { return }
@@ -247,6 +254,12 @@ func refreshMarkers(openIfMissing: Bool, force: Bool = false) {
         return m
     }
     let sig = markers.map { "\($0.name)@\($0.position)" }.joined(separator: ";")
+    // While Logic plays, the Marker List redraws and a read can catch only some
+    // rows. Only accept a changed list once two reads in a row agree.
+    if !force && sig != lastMarkerSignature {
+        if sig != candidateMarkerSignature { candidateMarkerSignature = sig; return }
+    }
+    candidateMarkerSignature = ""
     if force || sig != lastMarkerSignature {
         lastMarkerSignature = sig
         emit(["type": "markers", "markers": payload, "source": "ax"])
@@ -345,7 +358,7 @@ func transport(_ action: String) {
         }
         guard isPlaying else { return }
         // Same button is titled "Go to Beginning" when stopped: only press it as "Stop".
-        if let stop = findTransportControl(app, role: "AXButton", titles: ["stop", "go to beginning"]),
+        if let stop = findTransportControl(app, role: "AXButton", titles: ["stop", "go to beginning", "go to left locator"]),
            axLabel(stop) == "stop" {
             if !axPress(stop) { fail("Stop press failed") }
         } else { fail("Could not find Logic's Stop button") }
@@ -355,6 +368,233 @@ func transport(_ action: String) {
         if activateOnNavigate && !running.isActive { running.activate(); usleep(120_000) }
         postKey(running.processIdentifier, keyCode: 49) // Space
     }
+}
+
+// MARK: - Seamless jumps via cycle locators
+//
+// Logic jumps sample-accurately at the right locator when Cycle is on. With
+// left = target and right = jump point it loops back (target before the jump point),
+// or, with the locators swapped, it skips ahead ("skip cycle"). The locators are
+// set well before the jump point, so their AX latency doesn't matter.
+//
+// The locators are editable only in the control-bar LCD's "Custom" display mode:
+// two AXGroups of bar/beat/division/tick sliders after the playhead groups.
+// Setting a slider moves it at most to its AXMin/AXMaxValue (±1 bar), so values
+// are stepped until they match (≈0.2 ms per step).
+
+var savedCycle: (left: [Int], right: [Int], on: Bool)?
+
+func locatorGroups(_ app: AXUIElement) -> [AXUIElement] {
+    for w in (axAttr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+        var bar: AXUIElement?
+        axWalk(w, maxDepth: 4) { el, _ in
+            if bar != nil { return false }
+            if axRole(el) == "AXGroup", axString(el, kAXDescriptionAttribute) == "Control Bar",
+               axChildren(el).contains(where: { axRole($0) == "AXPopUpButton" }) { bar = el; return false }
+            return true
+        }
+        guard let cb = bar else { continue }
+        return axChildren(cb).filter { g in
+            guard axRole(g) == "AXGroup", axString(g, kAXDescriptionAttribute) != "Playhead Position" else { return false }
+            let names = axChildren(g).map(axLabel)
+            return names.count == 4 && names[0] == "bar" && names[3] == "tick"
+        }
+    }
+    return []
+}
+
+func setLCDDisplayMode(_ app: AXUIElement, _ mode: String) -> Bool {
+    var popup: AXUIElement?
+    for w in (axAttr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+        axWalk(w, maxDepth: 5) { el, _ in
+            if popup != nil { return false }
+            if axRole(el) == "AXPopUpButton", axString(el, kAXDescriptionAttribute) == "Display Mode" { popup = el; return false }
+            return true
+        }
+        if popup != nil { break }
+    }
+    guard let p = popup, axPress(p) else { return false }
+    usleep(250_000)
+    for menu in axChildren(p) {
+        for item in axChildren(menu) where axString(item, kAXTitleAttribute) == mode {
+            let ok = axPress(item); usleep(300_000); return ok
+        }
+    }
+    AXUIElementPerformAction(p, kAXCancelAction as CFString)
+    return false
+}
+
+func readLocator(_ g: AXUIElement) -> [Int] {
+    axChildren(g).map { axString($0, kAXValueAttribute).flatMap { Int($0) } ?? 1 }
+}
+
+func stepSlider(_ s: AXUIElement, to target: Int) -> Bool {
+    for _ in 0..<1000 {
+        guard let v = axString(s, kAXValueAttribute).flatMap({ Int($0) }) else { return false }
+        if v == target { return true }
+        let mn = (axAttr(s, kAXMinValueAttribute) as? NSNumber)?.intValue ?? v - 1
+        let mx = (axAttr(s, kAXMaxValueAttribute) as? NSNumber)?.intValue ?? v + 1
+        let next = target > v ? min(target, max(mx, v + 1)) : max(target, min(mn, v - 1))
+        AXUIElementSetAttributeValue(s, kAXValueAttribute as CFString, next as CFNumber)
+    }
+    return false
+}
+
+func setLocator(_ g: AXUIElement, _ pos: [Int]) -> Bool {
+    let fields = axChildren(g)
+    var ok = true
+    for (i, s) in fields.enumerated() where i < pos.count { ok = stepSlider(s, to: pos[i]) && ok }
+    return ok
+}
+
+func cycleButton(_ app: AXUIElement) -> AXUIElement? {
+    findTransportControl(app, role: "AXCheckBox", titles: ["cycle"])
+}
+/// Cycle checkbox AXValue is a bit set (Logic 11): 1 = on, 4 = skip cycle
+/// (2 = off, 3 = on, 6 = skip off, 7 = skip on).
+func cycleIsOn(_ cb: AXUIElement) -> Bool { (axString(cb, kAXValueAttribute).flatMap { Int($0) } ?? 0) & 1 == 1 }
+/// The checkbox value updates a moment after a press, so wait for it.
+@discardableResult
+func setCycle(_ cb: AXUIElement, _ on: Bool) -> Bool {
+    if cycleIsOn(cb) == on { return true }
+    _ = axPress(cb)
+    for _ in 0..<60 { if cycleIsOn(cb) == on { return true }; usleep(5_000) }
+    return cycleIsOn(cb) == on
+}
+
+func armCycle(left: [Int], right: [Int]) {
+    let t0 = Date()
+    guard let (app, _) = logicApp() else { return fail("Logic Pro is not running") }
+    var groups = locatorGroups(app)
+    if groups.count < 2 {
+        log("Switching Logic's LCD to Custom display mode to reach the locators")
+        _ = setLCDDisplayMode(app, "Custom")
+        groups = locatorGroups(app)
+        lcdFields = [:]  // LCD layout changed
+    }
+    guard groups.count >= 2, let cb = cycleButton(app) else {
+        emit(["type": "cycle", "armed": false, "error": "locators_not_found"])
+        return fail("Could not find Logic's cycle locators (control bar LCD › Custom)")
+    }
+    if savedCycle == nil { savedCycle = (readLocator(groups[0]), readLocator(groups[1]), cycleIsOn(cb)) }
+    // Turn cycle off while editing so a half-set range can't trigger a jump.
+    setCycle(cb, false)
+    let ok = setLocator(groups[0], left) && setLocator(groups[1], right)
+    if ok { setCycle(cb, true) }
+    let got = [readLocator(groups[0]), readLocator(groups[1])]
+    let armed = ok && cycleIsOn(cb) && got[0] == left && got[1] == right
+    emit(["type": "cycle", "armed": armed, "left": got[0], "right": got[1], "ms": Int(Date().timeIntervalSince(t0) * 1000)])
+    if !armed { fail("Could not arm the cycle jump (locators \(got))") }
+}
+
+func disarmCycle() {
+    guard let saved = savedCycle, let (app, _) = logicApp() else { return }
+    savedCycle = nil
+    let groups = locatorGroups(app)
+    guard let cb = cycleButton(app) else { return }
+    setCycle(cb, false)
+    if groups.count >= 2 { _ = setLocator(groups[0], saved.left); _ = setLocator(groups[1], saved.right) }
+    if saved.on { setCycle(cb, true) }
+    emit(["type": "cycle", "armed": false])
+}
+
+// MARK: - Project tempo / time signature (control-bar LCD, Custom or "Beats & Project" mode)
+//
+// The LCD shows the values at the playhead: an AXSlider "Tempo" (AXValueDescription
+// has the decimals, e.g. "100,0000"), an AXPopUpButton "Time Signature" ("4/4") and
+// an unlabeled pop-up with the division ("/16").
+
+var projectEls: (tempo: AXUIElement, sig: AXUIElement, div: AXUIElement?)?
+var lastProject = ""
+var triedCustomForProject = false
+
+func findProjectFields(_ app: AXUIElement) -> (AXUIElement, AXUIElement, AXUIElement?)? {
+    for w in (axAttr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+        var cb: AXUIElement?
+        axWalk(w, maxDepth: 4) { el, _ in
+            if cb != nil { return false }
+            if axRole(el) == "AXGroup", axString(el, kAXDescriptionAttribute) == "Control Bar",
+               axChildren(el).contains(where: { axRole($0) == "AXPopUpButton" }) { cb = el; return false }
+            return true
+        }
+        guard let bar = cb else { continue }
+        var tempo: AXUIElement?, sig: AXUIElement?, div: AXUIElement?
+        axWalk(bar, maxDepth: 3) { el, _ in
+            let r = axRole(el), d = axString(el, kAXDescriptionAttribute) ?? ""
+            if r == "AXSlider", d == "Tempo", tempo == nil { tempo = el }
+            if r == "AXPopUpButton", d == "Time Signature", sig == nil { sig = el }
+            if r == "AXPopUpButton", div == nil, let v = axString(el, kAXValueAttribute),
+               v.hasPrefix("/"), Int(v.dropFirst()) != nil { div = el }
+            return true
+        }
+        if let t = tempo, let s = sig { return (t, s, div) }
+    }
+    return nil
+}
+
+func parseTempo(_ el: AXUIElement) -> Double? {
+    if let d = axString(el, "AXValueDescription")?.replacingOccurrences(of: ",", with: ".")
+        .trimmingCharacters(in: .whitespaces), let v = Double(d), v > 0 { return v }
+    return (axAttr(el, kAXValueAttribute) as? NSNumber)?.doubleValue
+}
+
+func pollProject() {
+    guard AXIsProcessTrusted(), let (app, _) = logicApp() else { return }
+    func valid(_ e: (tempo: AXUIElement, sig: AXUIElement, div: AXUIElement?)) -> Bool {
+        axString(e.sig, kAXDescriptionAttribute) == "Time Signature" && axString(e.tempo, kAXDescriptionAttribute) == "Tempo"
+    }
+    if projectEls == nil || !valid(projectEls!) {
+        projectEls = findProjectFields(app).map { (tempo: $0.0, sig: $0.1, div: $0.2) }
+        if projectEls == nil && !triedCustomForProject {
+            triedCustomForProject = true
+            log("Switching Logic's LCD to Custom display mode to read tempo and time signature")
+            _ = setLCDDisplayMode(app, "Custom")
+            lcdFields = [:]
+            projectEls = findProjectFields(app).map { (tempo: $0.0, sig: $0.1, div: $0.2) }
+        }
+    }
+    guard let e = projectEls, let tempo = parseTempo(e.tempo),
+          let sigText = axString(e.sig, kAXValueAttribute) else { return }
+    let parts = sigText.split(separator: "/").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+    guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { return }
+    let division = e.div.flatMap { axString($0, kAXValueAttribute) }.flatMap { Int($0.dropFirst()) } ?? 16
+    let sig = "\(tempo)|\(parts)|\(division)"
+    if sig == lastProject { return }
+    lastProject = sig
+    emit(["type": "project", "tempo": tempo, "signature": parts, "division": division])
+}
+
+// MARK: - Output device latency (so the display can match what you hear)
+
+func outputLatencyMs() -> Double? {
+    func get<T>(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope, _ def: T) -> T? {
+        var addr = AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        var v = def; var size = UInt32(MemoryLayout<T>.size)
+        return AudioObjectGetPropertyData(obj, &addr, 0, nil, &size, &v) == noErr ? v : nil
+    }
+    guard let dev: AudioObjectID = get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, AudioObjectID(0)),
+          dev != 0, let sr: Float64 = get(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, 0), sr > 0 else { return nil }
+    let buf: UInt32 = get(dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, 0) ?? 0
+    let lat: UInt32 = get(dev, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, 0) ?? 0
+    let safety: UInt32 = get(dev, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput, 0) ?? 0
+    // Stream latency of the first output stream.
+    var streamLat: UInt32 = 0
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    if AudioObjectGetPropertyDataSize(dev, &addr, 0, nil, &size) == noErr, size >= UInt32(MemoryLayout<AudioStreamID>.size) {
+        var streams = [AudioStreamID](repeating: 0, count: Int(size) / MemoryLayout<AudioStreamID>.size)
+        if AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &streams) == noErr, let st = streams.first {
+            streamLat = get(st, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, UInt32(0)) ?? 0
+        }
+    }
+    return Double(buf + lat + safety + streamLat) / sr * 1000
+}
+
+var lastAudioLatency = -1.0
+func pollAudioLatency() {
+    guard let ms = outputLatencyMs(), abs(ms - lastAudioLatency) > 0.5 else { return }
+    lastAudioLatency = ms
+    emit(["type": "audio", "outputLatencyMs": (ms * 10).rounded() / 10])
 }
 
 // MARK: - Playhead: MIDI clock (preferred) + AX LCD fallback
@@ -428,7 +668,9 @@ final class MidiClock {
         midiQueue.async { for (b, t) in packets { self.process(b, at: t) } }
     }
 
+    var lastPacketTime: TimeInterval = 0
     func process(_ bytes: [UInt8], at time: TimeInterval) {
+        lastPacketTime = time
         var i = 0
         var important = false
         while i < bytes.count {
@@ -454,7 +696,10 @@ final class MidiClock {
         let now = Date()
         if important || now.timeIntervalSince(lastEmit) > 0.05 {
             lastEmit = now
-            var msg: [String: Any] = ["type": "position", "source": "midi", "beats": beats, "playing": playing]
+            // "t": host time (s) of the MIDI packet the position belongs to.
+            let hostNow = Double(mach_absolute_time()) * MidiClock.hostTicksToSec
+            var msg: [String: Any] = ["type": "position", "source": "midi", "beats": beats, "playing": playing,
+                                      "t": lastPacketTime, "age": max(0, hostNow - lastPacketTime)]
             if let bpm = bpm { msg["bpm"] = bpm }
             emit(msg)
         }
@@ -584,6 +829,10 @@ DispatchQueue.global().async {
                 else if let s = msg["position"] as? String, let p = parsePosition(s) { gotoPosition(p, index: msg["index"] as? Int) }
                 else { fail("goto: bad position") }
             case "play", "stop", "toggle": transport(cmd)
+            case "arm_cycle":
+                if let l = msg["left"] as? [Int], let r = msg["right"] as? [Int] { armCycle(left: l, right: r) }
+                else { fail("arm_cycle: bad locators") }
+            case "disarm_cycle": disarmCycle()
             case "config":
                 if let s = msg["navStrategy"] as? String { navStrategy = s }
                 if let a = msg["activate"] as? Bool { activateOnNavigate = a }
@@ -592,6 +841,7 @@ DispatchQueue.global().async {
             }
         }
     }
+    DispatchQueue.main.sync { disarmCycle() } // put the user's locators back
     exit(0) // stdin closed: parent went away
 }
 
@@ -603,5 +853,9 @@ Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { _ in
     refreshMarkers(openIfMissing: false)
 }
 Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in pollLCD() }
+Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in pollProject() }
+Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in pollAudioLatency() }
+pollAudioLatency()
+pollProject()
 refreshMarkers(openIfMissing: true, force: true)
 RunLoop.main.run()

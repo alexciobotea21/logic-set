@@ -5,7 +5,7 @@
   "main": "src/main.js",
   "private": true,
   "scripts": {
-    "build:bridge": "swiftc -O -o bridge/logicbridge bridge/main.swift -framework Cocoa -framework ApplicationServices -framework CoreMIDI",
+    "build:bridge": "swiftc -O -o bridge/logicbridge bridge/main.swift -framework Cocoa -framework ApplicationServices -framework CoreMIDI -framework CoreAudio",
     "start": "npm run build:bridge && electron .",
     "server": "node src/standalone.js",
     "dist": "npm run build:bridge && electron-builder --mac dir"
