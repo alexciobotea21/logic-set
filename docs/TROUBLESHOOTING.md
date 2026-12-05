@@ -71,3 +71,32 @@ automatically, including Bluetooth headphones.
 **Tempo or time signature in LogicSet doesn't match the project.**
 LogicSet reads them from Logic's control-bar LCD; check that the control bar is visible and that the
 *Tempo override* setting is blank.
+
+**All my markers show up as one song.**
+That's the default when no marker name starts with `#` or `>`. Name the first marker of each song
+`# Song name` (or use AbleSet style: sections named `>Verse`, songs without `>`). See *Markers → songs
+and sections* in the README.
+
+**A song's last section can't be looped, or the song never "ends".**
+The last marker of the project has no end. Give it a length in the Marker List (or add a marker after
+it, e.g. `# End`).
+
+**The loop key does nothing.**
+The in-app key (`L` by default) only works while the LogicSet window or page has keyboard focus, and
+not while typing in a field. From inside Logic use the global shortcut (`Ctrl+Option+L` by default).
+If another app already owns that shortcut, LogicSet logs `"…" is taken by another app` — pick another
+in Settings.
+
+**The first loop pass jumps with a small gap.**
+Loop was pressed less than ~0.4 s before the section's end, after Logic had already committed what
+follows; LogicSet jumps back with MMC once. Every later pass is seamless. Press `L` earlier (≥ 2 s is
+always clean).
+
+**My arrangement / song order is gone.**
+Setlists are saved per Logic project *name* in `setlists.json` next to `settings.json`. Renaming the
+project (or opening a copy with a different name) starts a fresh setlist. Arrangement entries whose
+marker was moved or renamed are dropped.
+
+**LogicSet stops at the end of each song.**
+That's *At the end of a song: stop and cue the next song*. Choose *play straight into the next song*
+in Settings for continuous sets, or *keep playing the timeline*.

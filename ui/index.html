@@ -9,6 +9,7 @@
 </head>
 <body>
   <header>
+    <button id="setlistBtn" class="icon" title="Show / hide the setlist">&#9776;</button>
     <div class="brand">LogicSet</div>
     <div id="status" class="status"></div>
     <div class="spacer"></div>
@@ -17,27 +18,45 @@
     <button id="settingsBtn" class="icon" title="Settings">&#9881;</button>
   </header>
 
-  <section class="stage">
-    <div class="now">
-      <div class="label">NOW PLAYING</div>
-      <div id="nowName" class="now-name">—</div>
-      <div class="progress"><div id="progressBar"></div></div>
-    </div>
-    <div class="next">
-      <div class="label" id="nextLabel">NEXT</div>
-      <div id="nextName" class="next-name">—</div>
-      <div id="countdown" class="countdown-text"></div>
-    </div>
-  </section>
+  <div class="layout">
+    <aside id="setlist" class="setlist">
+      <div class="setlist-head">
+        <div>
+          <div class="label">SETLIST</div>
+          <div id="projectName" class="project-name">—</div>
+        </div>
+        <div class="spacer"></div>
+        <button id="expandAll" class="mini" title="Expand / collapse all songs">&#8661;</button>
+      </div>
+      <ol id="songs" class="songs"></ol>
+      <div class="setlist-foot hint">Drag <span class="grip-demo">&#8942;&#8942;</span> to reorder. Tap a song or section to jump; hold to jump now.</div>
+    </aside>
 
-  <main id="sections" class="sections"></main>
-  <div id="empty" class="empty hidden"></div>
+    <div class="main">
+      <section class="stage">
+        <div class="now">
+          <div class="label"><span id="nowSong">NOW PLAYING</span><span id="loopTag" class="loop-tag hidden">LOOP</span></div>
+          <div id="nowName" class="now-name">—</div>
+          <div class="progress"><div id="progressBar"></div></div>
+        </div>
+        <div class="next">
+          <div class="label" id="nextLabel">NEXT</div>
+          <div id="nextName" class="next-name">—</div>
+          <div id="countdown" class="countdown-text"></div>
+        </div>
+      </section>
+      <div class="song-title"><span id="tilesSong"></span><span id="tilesInfo" class="hint"></span></div>
+      <main id="sections" class="sections"></main>
+      <div id="empty" class="empty hidden"></div>
+    </div>
+  </div>
 
   <footer>
-    <button data-cmd="prev">&#9664;&#9664; Prev</button>
-    <button data-cmd="toggle" id="playBtn" class="primary">&#9654; / &#9632;</button>
-    <button data-cmd="next">Next &#9654;&#9654;</button>
-    <button data-cmd="cancel">Cancel queue</button>
+    <button data-cmd="prev" title="Previous section (←)">&#9664;&#9664;</button>
+    <button data-cmd="toggle" id="playBtn" class="primary" title="Play / Stop (space)">&#9654; / &#9632;</button>
+    <button data-cmd="next" title="Next section (→)">&#9654;&#9654;</button>
+    <button id="loopBtn" class="loop" title="Loop the current section">&#10227; Loop <kbd id="loopKeyHint">L</kbd></button>
+    <button data-cmd="cancel" title="Cancel the queued jump (Esc)">Cancel</button>
     <div class="spacer"></div>
     <label class="quant">Jump
       <select id="quantize">
@@ -52,10 +71,20 @@
   <dialog id="settings">
     <form method="dialog">
       <h3>Settings</h3>
-      <label>Beats per bar (fallback — normally read from Logic) <input type="number" name="beatsPerBar" min="1" max="32" /></label>
-      <label>Divisions per beat (fallback) <input type="number" name="divisionsPerBeat" min="1" max="64" /></label>
+      <h4>Setlist &amp; loop</h4>
+      <label class="row"><input type="checkbox" name="follow" /> Play each song's arrangement (jump between sections automatically)</label>
+      <label>At the end of a song
+        <select name="songEnd">
+          <option value="stop">stop and cue the next song</option>
+          <option value="next">play straight into the next song</option>
+          <option value="continue">keep playing the timeline</option>
+        </select>
+      </label>
+      <label>Loop key (in this window) <input type="text" name="loopKey" maxlength="12" class="keycap" readonly placeholder="press a key" /></label>
+      <label>Loop shortcut (global, works in Logic) <input type="text" name="loopShortcut" placeholder="Control+Alt+L" /></label>
+      <p class="hint">Songs: markers named <b># Song name</b> start a song and the other markers are its sections. Or AbleSet style: sections named <b>&gt;Verse</b>, everything else a song. With neither, the project is one song.</p>
+      <h4>Jumps</h4>
       <label class="row"><input type="checkbox" name="seamless" /> Seamless jumps (use Logic's cycle — gapless, exactly on the beat)</label>
-      <label>Display delay to match the audio (ms, + output device latency) <input type="number" name="visualDelayMs" min="-500" max="1000" step="5" /></label>
       <label>Clicks too late for a clean jump
         <select name="lateClicks">
           <option value="defer">wait for the next bar (always clean)</option>
@@ -64,7 +93,6 @@
       </label>
       <label>Logic needs the jump this early (ms) <input type="number" name="minArmMs" min="500" max="5000" step="50" /></label>
       <label>Immediate jumps
-
         <select name="navStrategy">
           <option value="mmc">MMC Locate (fast, ~50 ms)</option>
           <option value="gotoPosition">Go to Position dialog (slow, 0.3–2 s)</option>
@@ -73,10 +101,14 @@
       </label>
       <label class="row"><input type="checkbox" name="adaptiveLead" /> Learn jump lead time from measured jumps</label>
       <label>Jump lead time (ms, until learned) <input type="number" name="leadMs" min="0" max="3000" /></label>
+      <h4>Sync</h4>
+      <label>Display delay to match the audio (ms, + output device latency) <input type="number" name="visualDelayMs" min="-500" max="1000" step="5" /></label>
       <label>Tempo override (bpm, blank = read from Logic) <input type="number" name="tempo" min="20" max="400" step="0.01" /></label>
       <label>SMPTE frame rate
         <select name="fps"><option value="24">24</option><option value="25">25</option><option value="29">29.97 drop</option><option value="30">30</option></select>
       </label>
+      <label>Beats per bar (fallback — normally read from Logic) <input type="number" name="beatsPerBar" min="1" max="32" /></label>
+      <label>Divisions per beat (fallback) <input type="number" name="divisionsPerBeat" min="1" max="64" /></label>
       <label class="row"><input type="checkbox" name="activate" /> Bring Logic to front when using the dialog</label>
       <p class="hint" id="jumpInfo"></p>
       <p class="hint">Setup in Logic: <b>File › Project Settings › Synchronization › MIDI</b> — set a

@@ -126,6 +126,47 @@ its stdin closes, so quitting LogicSet restores Logic's settings.
 Marker reads are debounced (a changed list must be read twice in a row) because the Marker List
 redraws during playback and a read can catch only some rows.
 
+## Songs, setlist and arrangements
+
+`src/songs.js` (pure functions) turns markers into songs: `#` markers start songs, or else (AbleSet
+style) `>` markers are sections and the rest songs, or else the project is one song. Each section has
+a key `name@bar.beat.div.tick`, `startBeats` and `endBeats` (its marker length, else the next marker).
+
+The **setlist store** (`setlists.json`, keyed by Logic project name) holds
+`{order: [songKey], arrangements: {songKey: [{id, key}]}}`. `resolveSetlist` applies it to the current
+songs: stored order first, new songs appended; a song's arrangement is its stored entries whose
+section still exists, or the default (every section once, ids `d:<key>`). Entries have their own ids,
+so the same section can appear several times.
+
+**Where are we?** `play = {songKey, entryId, sectionKey}`. A landed jump sets it to its target entry.
+Otherwise core follows the playhead: `locate()` finds the section in timeline order, and the entry is
+the *next* arrangement entry if that matches (so repeated sections advance correctly), else the first
+entry for that section, else none (off-arrangement). Tracking pauses while a jump is in flight and
+right at an armed jump point, so the display never flickers to the section after it.
+
+**Following** (`follow: true`): whenever the current entry has no plan, `planAuto` queues an `auto`
+jump at the entry's end to the next entry — `natural` if it's contiguous, else a seamless cycle jump
+(armed as early as possible, never deferred; too late for the cycle → timed MMC). At the end of a song:
+
+- `songEnd: 'stop'` — press Stop early by the measured stop latency (default 120 ms), then locate to
+  the next song's first entry (or this song's, for the last song) so it's cued;
+- `'next'` — a seamless jump into the next song's first entry;
+- `'continue'` — no plan; Logic plays on.
+
+A manual jump (`kind: 'manual'`) always wins over the arrangement; the arrangement resumes from
+wherever it lands.
+
+## Loop
+
+`loop` arms a **normal** cycle around the current section (`left` = its start, `right` = its end), so
+Logic repeats it sample-accurately until released, and clears any queued jump. While the loop is on,
+following is paused; core counts passes (wraps to the start, detected even inside Logic's
+Stop/Continue blip). Turning it off sends `disarm_cycle` (restoring the user's locators) and the
+arrangement plans the next jump again. A manual jump or immediate jump also ends the loop.
+
+Too late for the cycle (< ~0.45 s left, Logic would ignore it): core still arms it, and once jumps
+back with MMC at the end (`loop.timed`). If Logic plays past the end anyway, core jumps back too.
+
 ## Moving Logic's playhead immediately
 
 | Method | How | Measured landing time |
@@ -190,7 +231,7 @@ Messages (bridge → core, stdout):
 | `markers` | `markers: [{name, position, length?}]`, `source`, `reason?` (`logic_not_running`, `marker_list_not_found`) |
 | `position` | `source: "midi"` with `beats`, `playing`, `bpm?`, `t` (packet host time), `age` (s) — or `source: "ax"` with `barPosition`, `playing` |
 | `cycle` | `armed`, `left?`, `right?`, `ms?`, `error?` |
-| `project` | `tempo`, `signature: [num, den]`, `division` |
+| `project` | `tempo`, `signature: [num, den]`, `division`, `name` (window title without `.logicx`) |
 | `audio` | `outputLatencyMs` |
 | `error` / `log` | `message` |
 
@@ -199,23 +240,46 @@ markers once), `dump` (print Logic's AX tree).
 
 ## UI protocol
 
-WebSocket at `/ws`. Server → client: `{type:"state", ...}` (full state: `bridge`, `markers`,
-`sections`, `position`, `currentIndex`, `queued`, `settings`, `lastError`, `lastJump`, `lanUrls`, `tempo`, `meter`, `project`)
-and `{type:"position", position, currentIndex, queued, tempo, meter}`. `queued` is
-`{index, atBeats, target, mode, cycle}` with `cycle` = `arming` / `armed` / `natural` / `none`.
+WebSocket at `/ws`. Server → client: `{type:"state", ...}` (full state: `bridge`, `setlist`, `play`,
+`queued`, `loop`, `position`, `settings`, `project`, `lastError`, `lastJump`, `lanUrls`, `tempo`,
+`meter`, `outputLatencyMs`, `markerCount`) and the frequent
+`{type:"position", position, play, queued, loop, tempo, meter}`.
 
-The UI re-renders discrete state (names, tile classes) on messages and continuous state (progress,
-clock, countdowns) every animation frame, extrapolating the playhead from the last update with the
-tempo (from MIDI clock, the settings/learned tempo, or estimated from LCD updates). Small backwards
-corrections are hidden; jumps show immediately. Tiles are only rebuilt when the markers change.
+- `setlist`: `[{key, name, startBeats, endBeats, custom, sections: [...], entries: [{id, key, name, position, startBeats, endBeats, markerIndex}]}]` in setlist order.
+- `queued`: `{kind: 'manual'|'auto', target: {songKey, entryId, sectionKey, name, songName, beats, pos}, atBeats, cycle, deferred, action?: 'stop'}` with `cycle` = `arming` / `armed` / `natural` / `none`.
+- `loop`: `{on: false}` or `{on, songKey, entryId, sectionKey, name, startBeats, endBeats, armed, passes}`.
+
+The UI re-renders discrete state (names, tile/sidebar classes) on messages and continuous state
+(progress, clock, countdowns) every animation frame, extrapolating the playhead from the last update
+with the tempo. Small backwards corrections are hidden; jumps show immediately. The sidebar and
+tiles are only rebuilt when the setlist changes (never during a drag). Drag-to-reorder uses pointer
+events on the ⋮⋮ handle, so it works with mouse and touch.
 
 Client → server commands:
 
 | `cmd` | Fields |
 | --- | --- |
-| `jump` | `index`, `now?`, `mode?` (`section` / `bar` / `now`) |
-| `next` (queued), `prev` / `restart` (immediate), `cancel` | |
+| `jump` | `songKey`, `entryId`, `now?`, `mode?` (`section` / `bar` / `now`) — or legacy `index` (marker index) |
+| `jumpSong` | `songKey`, `now?`, `mode?` — to the song's first entry |
+| `next` (queued), `prev` / `restart` (immediate) | next/previous entry across the setlist |
+| `nextSong` (queued), `prevSong` (immediate) | |
+| `loop` | `on?` (omit to toggle) |
+| `cancel` | |
+| `setlistOrder` | `order: [songKey]` |
+| `arrangement` | `songKey`, `entries: [{id?, key}]` (new entries get ids; `d:` ids are replaced) |
+| `resetArrangement` | `songKey` |
+| `resetSetlist` | |
 | `play`, `stop`, `toggle`, `refresh` | |
-| `settings` | `settings: {beatsPerBar, divisionsPerBeat, quantize, seamless, minArmMs, lateClicks, visualDelayMs, navStrategy, activate, leadMs, adaptiveLead, tempo, fps, smpteStart}` (any subset) |
+| `settings` | any subset of the settings (see README), e.g. `{follow, songEnd, loopKey, loopShortcut, quantize, seamless, ...}` |
 
 When Logic is stopped (or no position source exists yet), `jump` and `next` act immediately.
+
+## Tests
+
+`tests/fake-bridge.js` speaks the bridge protocol and emulates Logic: a playhead advancing at the
+project tempo with 10 ms MIDI-style position updates, MMC/Go-To locates, transport, and the cycle —
+it jumps from `right` to `left` when the playhead reaches `right`, unless the cycle was armed less
+than 0.45 s before (Logic ignores those), and optionally sends Stop/Continue around each jump
+(`FAKE_BLIP=1`). Every event goes to `FAKE_LOG`. `tests/run.js` starts `src/standalone.js` with
+`LOGICSET_BRIDGE` pointing at the fake (240 bpm, two songs) and asserts the sequence of sections and
+jumps for arrangements, song ends, loops (including a late press), manual jumps and persistence.

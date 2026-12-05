@@ -8,7 +8,8 @@
     "build:bridge": "swiftc -O -o bridge/logicbridge bridge/main.swift -framework Cocoa -framework ApplicationServices -framework CoreMIDI -framework CoreAudio",
     "start": "npm run build:bridge && electron .",
     "server": "node src/standalone.js",
-    "dist": "npm run build:bridge && electron-builder --mac dir"
+    "dist": "npm run build:bridge && electron-builder --mac dir",
+    "test": "node tests/run.js"
   },
   "dependencies": {
     "ws": "^8.18.0"

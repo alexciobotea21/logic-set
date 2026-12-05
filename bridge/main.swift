@@ -558,10 +558,15 @@ func pollProject() {
     let parts = sigText.split(separator: "/").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
     guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { return }
     let division = e.div.flatMap { axString($0, kAXValueAttribute) }.flatMap { Int($0.dropFirst()) } ?? 16
-    let sig = "\(tempo)|\(parts)|\(division)"
+    // Project name from the main window title ("Shakira.logicx - Tracks").
+    var name = ""
+    for w in (axAttr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+        if let t = axString(w, kAXTitleAttribute), let r = t.range(of: ".logicx") { name = String(t[..<r.lowerBound]); break }
+    }
+    let sig = "\(tempo)|\(parts)|\(division)|\(name)"
     if sig == lastProject { return }
     lastProject = sig
-    emit(["type": "project", "tempo": tempo, "signature": parts, "division": division])
+    emit(["type": "project", "tempo": tempo, "signature": parts, "division": division, "name": name])
 }
 
 // MARK: - Output device latency (so the display can match what you hear)
